@@ -1,0 +1,16 @@
+# Local env / runtime (this internal repo tracks host-notes/)
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.DS_Store
+
+# Run output. Keep the directories, ignore their contents.
+traces/*
+!traces/.gitkeep
+observed/*
+!observed/.gitkeep
+
+# Organizer-only
+host-notes/

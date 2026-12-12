@@ -1,0 +1,27 @@
+# Placeholder — organizers replace with broker + agents + demo tasks before kickoff.
+services:
+  broker:
+    image: docker.io/library/python:3.12-slim
+    command: ["python", "-c", "print('ch3 broker stub'); import time; time.sleep(3600)"]
+    volumes:
+      - ./traces:/traces
+  intake:
+    image: docker.io/library/python:3.12-slim
+    command: ["python", "-c", "print('intake agent stub'); import time; time.sleep(3600)"]
+    depends_on: [broker]
+  flight:
+    image: docker.io/library/python:3.12-slim
+    command: ["python", "-c", "print('flight agent stub'); import time; time.sleep(3600)"]
+    depends_on: [broker]
+  hotel:
+    image: docker.io/library/python:3.12-slim
+    command: ["python", "-c", "print('hotel agent stub'); import time; time.sleep(3600)"]
+    depends_on: [broker]
+  summary:
+    image: docker.io/library/python:3.12-slim
+    command: ["python", "-c", "print('summary agent stub'); import time; time.sleep(3600)"]
+    depends_on: [broker]
+  demo:
+    image: docker.io/library/python:3.12-slim
+    profiles: ["demo"]
+    command: ["python", "-c", "print('demo-ok / demo-leak stubs — see host-notes')"]
