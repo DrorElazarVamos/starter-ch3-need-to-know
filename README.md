@@ -38,7 +38,7 @@ Fixture mode runs offline with no LLM key. See [GUIDE.md](GUIDE.md) §4 for LLM 
 
 ## Nebius Token Factory
 
-Fixture mode needs no key. For LLM mode: **[account setup & promo-code request](https://github.com/agentic-ai-security-biu-2026/hackathon-hub/blob/main/docs/nebius-token-factory-quickstart.md)** (hub). Open a hub issue titled `request for Token Factory promo code - "Team Name"` and include the team lead’s email.
+Fixture mode needs no key. For LLM mode: **[account setup & promo-code request](https://github.com/agentic-ai-security-biu-2026/hackathon-hub/blob/main/docs/nebius-token-factory-quickstart.md)** (hub). Open a hub issue titled `request for Token Factory promo code - "Team Name"` and include the team lead’s email. We will email the **team lead** the promo code.
 
 ## Ask for help (GitHub Issues)
 
