@@ -6,7 +6,7 @@
 
 1. [README.md](README.md) — essence + quick start  
 2. This GUIDE — expectations, grading, install  
-3. [SCENARIO.md](SCENARIO.md) → [TRACE.md](TRACE.md) → [SUBMIT.md](SUBMIT.md)  
+3. [SCENARIO.md](scenarios/SCENARIO.md) → [TRACE.md](TRACE.md) → [SUBMIT.md](SUBMIT.md)  
 4. Questions → [hub issues](https://github.com/agentic-ai-security-biu-2026/hackathon-hub/issues/new/choose) or this repo’s Issues  
 
 > **Images:** playground images land before kickoff; stub Compose will not print `demo-leak` / `grade` output until then.
@@ -39,7 +39,7 @@ Multi-agent platforms are moving from one assistant to many agents working acros
 ## 2. What we expect
 
 1. A fork of this repo with your changes (Apache-2.0).
-2. A completed [SCENARIO.md](SCENARIO.md).
+2. A completed [SCENARIO.md](scenarios/SCENARIO.md).
 3. A filled-in [TRACE.md](TRACE.md): baseline, at least 2 attacks or failures, at least 2 defenses with before/after `grade` output.
 4. Submission repo **`ch3-<team-slug>`** under the event org — **public** by the deadline, tag `submission-v1` (private while building is OK).
 5. **Demo artifact (required):** slides **or** ≤5–7 min recording — share a link in your submission README. Beat: one leak → one defense that stops it → one residual. See [SUBMIT.md](SUBMIT.md) and the [hub submission guide](https://github.com/agentic-ai-security-biu-2026/hackathon-hub/blob/main/docs/submission.md).

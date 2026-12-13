@@ -7,16 +7,17 @@
 | Doc | Purpose |
 |-----|---------|
 | [GUIDE.md](GUIDE.md) | Full expectations, grading, install, optional workshops |
-| [SCENARIO.md](SCENARIO.md) | Required sector / need-to-know scenario card |
+| [SCENARIO.md](scenarios/SCENARIO.md) | Required sector / need-to-know scenario card |
 | [TRACE.md](TRACE.md) | Required evidence: baseline, attacks, defenses + `grade` |
 | [SUBMIT.md](SUBMIT.md) | Submission checklist |
 | [compose.yaml](compose.yaml) | Local playground: policy broker + four agents |
+| [airflow/README.md](airflow/README.md) | Optional: repeatable, seeded experiment runs (Airflow) |
 
 ## How to use this repo
 
 1. Read this README (essence + start).  
 2. Read **[GUIDE.md](GUIDE.md)** for rules, grading, and setup detail.  
-3. Fill **[SCENARIO.md](SCENARIO.md)**.  
+3. Fill **[SCENARIO.md](scenarios/SCENARIO.md)**.  
 4. Record baseline / attacks / defenses in **[TRACE.md](TRACE.md)** (paste real `grade` output).  
 5. Check **[SUBMIT.md](SUBMIT.md)** before tagging `submission-v1`.
 

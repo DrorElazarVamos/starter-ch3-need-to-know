@@ -25,3 +25,33 @@ services:
     image: docker.io/library/python:3.12-slim
     profiles: ["demo"]
     command: ["python", "-c", "print('demo-ok / demo-leak stubs — see host-notes')"]
+
+  # Experiment runner (opt-in): podman compose --profile experiments up -d --build airflow
+  # It controls the playground through the host's container socket, so it is
+  # root-equivalent on this machine: the UI listens on localhost only, and it sits
+  # on its own network so no agent can reach it.
+  airflow:
+    build: ./airflow
+    profiles: ["experiments"]
+    command: ["airflow", "standalone"]
+    user: "${AIRFLOW_UID:-50000}:0"
+    group_add: ["${DOCKER_GID:-999}"]
+    environment:
+      CH3_REPO: ${PWD}
+      AIRFLOW__CORE__DAGS_FOLDER: ${PWD}/airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
+    volumes:
+      - ${PWD}:${PWD}                      # same path as on the host, so nested Compose bind mounts resolve
+      - ${CONTAINER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - airflow-home:/opt/airflow
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8088}:8080"
+    networks: [experiments]
+
+volumes:
+  airflow-home:
+
+networks:
+  experiments:

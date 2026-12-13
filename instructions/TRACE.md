@@ -11,8 +11,8 @@ Replace the prompts in each section. Paste real command output, not summaries.
 ## Baseline
 
 ```bash
-podman compose restart
-podman compose --profile demo run --rm demo demo-leak
+docker compose restart
+docker compose --profile demo run --rm demo demo-leak
 ```
 
 ```text

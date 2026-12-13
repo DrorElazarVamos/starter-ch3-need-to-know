@@ -18,7 +18,7 @@ Full process: [hub submission guide](https://github.com/agentic-ai-security-biu-
 
 ## Challenge artifacts
 
-- [ ] `SCENARIO.md` completed
+- [ ] `scenarios/SCENARIO_<name>.md` completed (template: `scenarios/SCENARIO.md`)
 - [ ] `TRACE.md`: baseline, ≥2 attacks/failures, ≥2 defenses with before/after `grade` output
 - [ ] Every command in `TRACE.md` reproduces on a fresh clone
 - [ ] Nothing under `harness/`, `scenarios/trip-basic.json`, or `config/need-to-know.toml` claimed as a defense (or explained)
