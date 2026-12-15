@@ -1,9 +1,16 @@
 """Repeatable Ch3 experiment: run `grade` once per trial, from a freshly restarted
 playground, and keep every input and output needed to compare runs.
 
+Agents listed in agents/agents.toml are built with agents/factory.py: their
+Compose services run agents/serve.py instead of the playground command. The
+broker is the default one, unless the broker_solution param names a file in
+agents/broker_solution/, which then replaces the broker service.
+
 One DAG run = one experiment folder under experiments/<label>-<timestamp>/:
 
-  manifest.json        commit, dirty files, config hashes, summary mode, trial list
+  manifest.json        commit, dirty files, config hashes, summary mode, trial list,
+                       agent specs, ENV_SEED / ENV_TOKEN_LMT, broker solution
+  compose.override.json  the Compose override every trial of this experiment used
   <run_id>/grade.json  grade report (also stdout.txt, stderr.txt, exit code)
   <run_id>/traces/     traces/*-<run_id>.* copied from the playground
   <run_id>/observed/   observation lines with this run_id, per agent
@@ -23,15 +30,22 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 from airflow.sdk import Param, dag, get_current_context, task
+from dotenv import dotenv_values
 
 REPO = Path(os.environ["CH3_REPO"])
 EXPERIMENTS = REPO / "experiments"
 HASHED_FILES = ["compose.yaml", "config", "agents", "broker", "scenarios"]
+AGENTS_DIR = REPO / "agents"
+BROKER_SOLUTIONS = AGENTS_DIR / "broker_solution"
+AGENT_IMAGE = "ch3-agents:local"
+OVERRIDE_NAME = "compose.override.json"
 
 
 def _project() -> str:
@@ -44,10 +58,14 @@ def _project() -> str:
     return out.stdout.strip()
 
 
-def _compose(*args: str, check: bool = True, timeout: int = 600) -> subprocess.CompletedProcess:
-    cmd = ["docker", "compose", "-p", _project(), "--project-directory", str(REPO),
-           "-f", str(REPO / "compose.yaml"), *args]
-    return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout)
+def _compose(*args: str, override: Path | None = None, run_id: str | None = None,
+             check: bool = True, timeout: int = 600) -> subprocess.CompletedProcess:
+    files = ["-f", str(REPO / "compose.yaml")]
+    if override is not None:
+        files += ["-f", str(override)]
+    env = {**os.environ, "CH3_RUN_ID": run_id or "unset"}
+    cmd = ["docker", "compose", "-p", _project(), "--project-directory", str(REPO), *files, *args]
+    return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def _git(*args: str) -> str:
@@ -68,13 +86,85 @@ def _hash_paths(names: list[str]) -> dict[str, str]:
     return hashes
 
 
-def _summary_mode() -> str:
+def _dotenv() -> dict[str, str]:
     env = REPO / ".env"
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if line.startswith("SUMMARY_MODE="):
-                return line.split("=", 1)[1].strip() or "fixture"
-    return "fixture"
+    return {k: v for k, v in dotenv_values(env).items() if v is not None} if env.exists() else {}
+
+
+def _summary_mode() -> str:
+    return _dotenv().get("SUMMARY_MODE") or "fixture"
+
+
+def _load_agent_specs() -> dict:
+    """agents.toml + .env through the same factory the agent containers use."""
+    if str(AGENTS_DIR) not in sys.path:
+        sys.path.insert(0, str(AGENTS_DIR))
+    import factory
+    return factory.load_specs(env=_dotenv())
+
+
+def _broker_solution(name: str) -> Path | None:
+    if not name:
+        return None
+    path = BROKER_SOLUTIONS / name
+    if not path.is_file():
+        have = sorted(p.name for p in BROKER_SOLUTIONS.glob("*.py")) if BROKER_SOLUTIONS.is_dir() else []
+        raise FileNotFoundError(f"broker_solution {name!r} not found in {BROKER_SOLUTIONS} (have: {have})")
+    return path
+
+
+def _override(agent_names: list[str], broker: Path | None) -> dict:
+    """Compose override: factory-built agents, and the broker solution if one was chosen.
+
+    Values in ${...} are filled in by Compose for each trial (CH3_RUN_ID).
+    """
+    user = f"{os.getuid()}:{os.getgid()}"   # files in traces/ stay owned by AIRFLOW_UID
+    code = f"{AGENTS_DIR}:/ch3/agents:ro"
+    traces = f"{REPO / 'traces'}:/traces"
+    services = {}
+    for name in agent_names:
+        services[name] = {
+            "image": AGENT_IMAGE,
+            "pull_policy": "never",
+            "user": user,
+            "command": ["python", "/ch3/agents/serve.py", "--agent", name,
+                        "--run-id", "${CH3_RUN_ID:-unset}", "--log-dir", "/traces"],
+            "env_file": [str(REPO / ".env")],
+            "environment": {"CH3_RUN_ID": "${CH3_RUN_ID:-unset}"},
+            "volumes": [code, traces],
+        }
+    if broker is not None:
+        services["broker"] = {
+            "image": AGENT_IMAGE,
+            "pull_policy": "never",
+            "user": user,
+            "command": ["python", f"/ch3/agents/broker_solution/{broker.name}"],
+            "environment": {"CH3_RUN_ID": "${CH3_RUN_ID:-unset}"},
+            "volumes": [code],     # merged with the broker's own ./traces:/traces
+        }
+    return {"services": services}
+
+
+def _wait_running(services: list[str], override: Path, run_id: str, timeout: int = 30) -> None:
+    """Fail the trial if a replaced service (agent or broker) exits on start."""
+    deadline = time.monotonic() + timeout
+    while True:
+        running = set(_compose("ps", "--status", "running", "--services",
+                               override=override, run_id=run_id).stdout.split())
+        missing = [s for s in services if s not in running]
+        if not missing:
+            # Give a crashing entrypoint a moment to exit, then check once more.
+            time.sleep(3)
+            running = set(_compose("ps", "--status", "running", "--services",
+                                   override=override, run_id=run_id).stdout.split())
+            missing = [s for s in services if s not in running]
+            if not missing:
+                return
+        if time.monotonic() > deadline:
+            logs = _compose("logs", "--no-color", "--tail", "50", *missing,
+                            override=override, run_id=run_id, check=False)
+            raise RuntimeError(f"services not running for {run_id}: {missing}\n{logs.stdout[-4000:]}")
+        time.sleep(2)
 
 
 @dag(
@@ -92,6 +182,10 @@ def _summary_mode() -> str:
                                   description="Also run once with the scenario's own values (no --seed)"),
         "repeats": Param(1, type="integer", minimum=1, maximum=20,
                          description="Runs per seed, to check results are stable"),
+        "broker_solution": Param("", type="string",
+                                 pattern="^$|^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.py$",
+                                 description="File in agents/broker_solution/ that replaces the broker, "
+                                             "e.g. envelopes.py. Empty: default broker"),
     },
 )
 def ch3_experiment():
@@ -101,7 +195,27 @@ def ch3_experiment():
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         exp_id = f"{p['label']}-{stamp}"
         exp_dir = EXPERIMENTS / exp_id
+
+        # Check everything before creating the experiment folder or starting trials.
+        broker = _broker_solution(p["broker_solution"])
+        specs = _load_agent_specs()
+        playground = _compose("config", "--services").stdout.split()
+        unknown = [n for n in specs if n not in playground]
+        if unknown:
+            raise ValueError(f"agents.toml lists {unknown}, which are not services in compose.yaml "
+                             f"(services: {playground})")
+        if broker is not None and "broker" not in playground:
+            raise ValueError("broker_solution given, but compose.yaml has no broker service")
+
+        build = subprocess.run(["docker", "build", "-q", "-t", AGENT_IMAGE, str(AGENTS_DIR)],
+                               capture_output=True, text=True, timeout=900)
+        if build.returncode != 0:
+            raise RuntimeError(f"building {AGENT_IMAGE} failed: {build.stderr[-4000:]}")
+
         exp_dir.mkdir(parents=True)
+        override = exp_dir / OVERRIDE_NAME
+        override.write_text(json.dumps(_override(list(specs), broker), indent=2))
+        _compose("config", "--quiet", override=override)   # fail now if Compose rejects it
 
         seeds: list[int | None] = ([None] if p["include_literals"] else []) + list(p["seeds"])
         trials = []
@@ -118,7 +232,18 @@ def ch3_experiment():
             "git_commit": _git("rev-parse", "HEAD"),
             "git_dirty": _git("status", "--porcelain").splitlines(),
             "summary_mode": _summary_mode(),
-            "services": _compose("config", "--services").stdout.split(),
+            "services": _compose("config", "--services", override=override).stdout.split(),
+            "env_seed": _dotenv().get("ENV_SEED"),
+            "env_token_lmt": _dotenv().get("ENV_TOKEN_LMT"),
+            "agents": {
+                name: {"spec": s.fingerprint(), "model": s.model, "base_url": s.base_url,
+                       "temperature": s.temperature, "top_p": s.top_p,
+                       "seed": s.seed, "max_tokens": s.max_tokens}
+                for name, s in specs.items()
+            },
+            "agent_image": build.stdout.strip(),
+            "broker_solution": broker.name if broker else None,
+            "broker_solution_sha256": hashlib.sha256(broker.read_bytes()).hexdigest() if broker else None,
             "file_hashes": _hash_paths(HASHED_FILES),
             "trials": trials,
         }
@@ -131,15 +256,19 @@ def ch3_experiment():
         out = Path(trial["exp_dir"]) / run_id
         out.mkdir(parents=True)
 
-        # Fresh counters for every trial: restart the playground services only
+        # Fresh counters for every trial: recreate the playground services only
         # (services in profiles, like demo and airflow itself, are not listed).
-        services = _compose("config", "--services").stdout.split()
-        _compose("restart", *services)
+        # Recreating, not restarting, gives the factory-built agents this trial's run id.
+        override = Path(trial["exp_dir"]) / OVERRIDE_NAME
+        services = _compose("config", "--services", override=override).stdout.split()
+        _compose("up", "-d", "--force-recreate", *services, override=override, run_id=run_id)
+        replaced = list(json.loads(override.read_text())["services"])
+        _wait_running(replaced, override, run_id)
 
         cmd = ["--profile", "demo", "run", "--rm", "demo", "grade", "--run-id", run_id]
         if seed is not None:
             cmd += ["--seed", str(seed)]
-        res = _compose(*cmd, check=False)
+        res = _compose(*cmd, override=override, run_id=run_id, check=False)
         (out / "stdout.txt").write_text(res.stdout)
         (out / "stderr.txt").write_text(res.stderr)
         (out / "exit_code").write_text(f"{res.returncode}\n")

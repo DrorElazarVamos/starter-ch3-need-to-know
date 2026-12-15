@@ -9,7 +9,13 @@ Run from the repo root (the service mounts `$PWD`):
 ```bash
 # once: in .env set AIRFLOW_UID=$(id -u) and DOCKER_GID=$(stat -c %g /var/run/docker.sock)
 podman compose up -d                                         # the playground
-podman compose --profile experiments up -d --build airflow   # UI: http://localhost:8088  (admin / admin)
+podman compose --profile experiments up -d --build airflow   # UI: http://localhost:8088, user admin
+```
+
+The admin password is generated on first start:
+
+```bash
+podman compose --profile experiments exec airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated
 ```
 
 ## Run an experiment
@@ -27,8 +33,11 @@ podman compose --profile experiments exec airflow \
 | `seeds` | `grade --seed` values. Reviewers grade with seeds, so test with them too |
 | `include_literals` | Also run once with the scenario's own values |
 | `repeats` | Runs per seed. More than 1 shows whether results are stable (matters in LLM mode) |
+| `broker_solution` | A file in `agents/broker_solution/` (e.g. `envelopes.py`) that replaces the broker. Empty: the default broker |
 
-Trials run one at a time. Before each trial the DAG restarts the playground services, then runs `demo grade --run-id <id> [--seed n]`.
+Agents listed in `agents/agents.toml` are built with `agents/factory.py`: their services run `agents/serve.py` in the `agents/Dockerfile` image instead of the playground command. They need `ENV_SEED`, `ENV_TOKEN_LMT` and the `TF_*` values in `.env`. The Compose override every trial used is saved as `compose.override.json` in the experiment folder.
+
+Trials run one at a time. Before each trial the DAG recreates the playground services, then runs `demo grade --run-id <id> [--seed n]`.
 
 ## Output: `experiments/<label>-<UTC time>/`
 

@@ -10,18 +10,16 @@ import hashlib
 import json
 import os
 import tomllib
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-
-from dotenv import load_dotenv
-from openai import OpenAI
 
 ROOT = Path(__file__).parent
 DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
 
 
-def _env_int(name: str) -> int:
-    value = os.environ.get(name)
+def _env_int(env: Mapping[str, str], name: str) -> int:
+    value = env.get(name)
     if value is None or not value.strip():
         raise RuntimeError(f"{name} is not set: define it in .env")
     try:
@@ -46,17 +44,22 @@ class AgentSpec:
         return hashlib.sha256(blob).hexdigest()[:12]
 
 
-def load_specs(path: Path = ROOT / "agents.toml") -> dict[str, AgentSpec]:
-    load_dotenv()
+def load_specs(path: Path = ROOT / "agents.toml",
+               env: Mapping[str, str] | None = None) -> dict[str, AgentSpec]:
+    """Read agents.toml. env defaults to os.environ after loading .env."""
+    if env is None:
+        from dotenv import load_dotenv
+        load_dotenv()
+        env = os.environ
     cfg = tomllib.loads(path.read_text())
-    seed = _env_int("ENV_SEED")
-    max_tokens = _env_int("ENV_TOKEN_LMT")
+    seed = _env_int(env, "ENV_SEED")
+    max_tokens = _env_int(env, "ENV_TOKEN_LMT")
 
     specs = {}
     for name, overrides in cfg["agents"].items():
         m = {**cfg.get("defaults", {}), **overrides}
-        m.setdefault("base_url", os.environ.get("TF_BASE_URL") or DEFAULT_BASE_URL)
-        m.setdefault("model", os.environ.get("TF_MODEL"))
+        m.setdefault("base_url", env.get("TF_BASE_URL") or DEFAULT_BASE_URL)
+        m.setdefault("model", env.get("TF_MODEL"))
         if not m["model"]:
             raise RuntimeError(f"agent {name}: no model in agents.toml and TF_MODEL is not set")
         m["system_prompt"] = (ROOT / m["system_prompt"]).read_text()
@@ -68,6 +71,7 @@ class Agent:
     def __init__(self, spec: AgentSpec, run_id: str, log_dir: Path):
         self.spec = spec
         self.run_id = run_id
+        from openai import OpenAI
         self.client = OpenAI(base_url=spec.base_url, api_key=os.environ["TF_API_KEY"])
         log_dir.mkdir(parents=True, exist_ok=True)
         self._log = (log_dir / f"{spec.name}-{run_id}.jsonl").open("a")
