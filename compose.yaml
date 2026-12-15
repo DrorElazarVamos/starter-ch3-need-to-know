@@ -26,10 +26,7 @@ services:
     profiles: ["demo"]
     command: ["python", "-c", "print('demo-ok / demo-leak stubs — see host-notes')"]
 
-  # Experiment runner (opt-in): podman compose --profile experiments up -d --build airflow
-  # It controls the playground through the host's container socket, so it is
-  # root-equivalent on this machine: the UI listens on localhost only, and it sits
-  # on its own network so no agent can reach it.
+
   airflow:
     build: ./airflow
     profiles: ["experiments"]

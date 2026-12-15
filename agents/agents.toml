@@ -1,0 +1,16 @@
+# Agent settings that affect behavior. This file and prompts/ are hashed into
+# the Airflow manifest, so two runs are comparable when the hashes match.
+#
+# Taken from .env, not from here:
+#   TF_API_KEY     secret, never logged
+#   TF_BASE_URL    used when base_url is not set below
+#   TF_MODEL       used when model is not set below
+#   ENV_SEED       sampling seed (int)
+#   ENV_TOKEN_LMT  max_tokens per completion (int)
+
+[defaults]
+temperature = 0.0
+top_p = 1.0
+
+[agents.summary]
+system_prompt = "prompts/summary.md"
