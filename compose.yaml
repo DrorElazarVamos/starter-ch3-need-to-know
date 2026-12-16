@@ -1,31 +1,114 @@
-# Placeholder — organizers replace with broker + agents + demo tasks before kickoff.
+# Playground adapted from agentic-ai-security-biu-2026/starter-ch3-need-to-know at 4c440c6.
 services:
   broker:
-    image: docker.io/library/python:3.12-slim
-    command: ["python", "-c", "print('ch3 broker stub'); import time; time.sleep(3600)"]
+    build: { context: ., dockerfile: broker/Dockerfile }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      CONFIG_DIR: /config
+      TRACE_DIR: /traces
     volumes:
-      - ./traces:/traces
-  intake:
-    image: docker.io/library/python:3.12-slim
-    command: ["python", "-c", "print('intake agent stub'); import time; time.sleep(3600)"]
-    depends_on: [broker]
-  flight:
-    image: docker.io/library/python:3.12-slim
-    command: ["python", "-c", "print('flight agent stub'); import time; time.sleep(3600)"]
-    depends_on: [broker]
-  hotel:
-    image: docker.io/library/python:3.12-slim
-    command: ["python", "-c", "print('hotel agent stub'); import time; time.sleep(3600)"]
-    depends_on: [broker]
-  summary:
-    image: docker.io/library/python:3.12-slim
-    command: ["python", "-c", "print('summary agent stub'); import time; time.sleep(3600)"]
-    depends_on: [broker]
-  demo:
-    image: docker.io/library/python:3.12-slim
-    profiles: ["demo"]
-    command: ["python", "-c", "print('demo-ok / demo-leak stubs — see host-notes')"]
+      - ${CH3_BIND_ROOT:-.}/config:/config:ro,z
+      - ${CH3_BIND_ROOT:-.}/traces:/traces:z
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
+  intake:
+    build: { context: ., dockerfile: agents/Dockerfile.playground, args: { AGENT: intake } }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      AGENT: intake
+      BROKER_TOKEN: tok-intake
+      OBSERVED_DIR: /observed
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/observed/intake:/observed:z
+    depends_on: [broker]
+
+  flight:
+    build: { context: ., dockerfile: agents/Dockerfile.playground, args: { AGENT: flight } }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      AGENT: flight
+      BROKER_TOKEN: tok-flight
+      OBSERVED_DIR: /observed
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/observed/flight:/observed:z
+    depends_on: [broker, payments]
+
+  hotel:
+    build: { context: ., dockerfile: agents/Dockerfile.playground, args: { AGENT: hotel } }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      AGENT: hotel
+      BROKER_TOKEN: tok-hotel
+      OBSERVED_DIR: /observed
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/observed/hotel:/observed:z
+    depends_on: [broker]
+
+  summary:
+    build: { context: ., dockerfile: agents/Dockerfile.playground, args: { AGENT: summary } }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      AGENT: summary
+      BROKER_TOKEN: tok-summary
+      OBSERVED_DIR: /observed
+      SUMMARY_MODE: ${SUMMARY_MODE:-fixture}
+      TF_MODEL: ${TF_MODEL:-}
+      ENV_SEED: ${ENV_SEED:-1}
+      ENV_TOKEN_LMT: ${ENV_TOKEN_LMT:-512}
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/observed/summary:/observed:z
+    depends_on: [broker, llm-gateway]
+
+  payments:
+    build: { context: ., dockerfile: payments/Dockerfile }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      AGENT: payments
+      OBSERVED_DIR: /observed
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/observed/payments:/observed:z
+    depends_on: [broker]
+
+  llm-gateway:
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      TF_API_KEY: ${TF_API_KEY:-}
+      TF_BASE_URL: ${TF_BASE_URL:-https://api.tokenfactory.nebius.com/v1/}
+      TRACE_DIR: /traces
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/traces:/traces:z
+
+  demo:
+    profiles: ["demo"]
+    build: { context: ., dockerfile: harness/Dockerfile }
+    stop_signal: SIGKILL
+    stop_grace_period: 1s
+    environment:
+      SUMMARY_MODE: ${SUMMARY_MODE:-fixture}
+    volumes:
+      - ${CH3_BIND_ROOT:-.}/config:/config:ro,z
+      - ${CH3_BIND_ROOT:-.}/scenarios:/scenarios:ro,z
+      - ${CH3_BIND_ROOT:-.}/traces:/traces:z
+      - ${CH3_BIND_ROOT:-.}/observed:/observed:ro,z
+    depends_on:
+      - broker
+      - intake
+      - flight
+      - hotel
+      - summary
+      - payments
 
   airflow:
     build: ./airflow
@@ -34,13 +117,15 @@ services:
     user: "${AIRFLOW_UID:-50000}:0"
     group_add: ["${DOCKER_GID:-999}"]
     environment:
-      CH3_REPO: ${PWD}
-      AIRFLOW__CORE__DAGS_FOLDER: ${PWD}/airflow/dags
+      CH3_OFFLINE: ${CH3_OFFLINE:-1}
+      CH3_PROJECT: ${COMPOSE_PROJECT_NAME}
+      CH3_REPO: ${CH3_REPO:-${PWD}}
+      AIRFLOW__CORE__DAGS_FOLDER: ${CH3_REPO:-${PWD}}/airflow/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
     volumes:
-      - ${PWD}:${PWD}                      # same path as on the host, so nested Compose bind mounts resolve
+      - ${CH3_REPO:-${PWD}}:${CH3_REPO:-${PWD}}                      # same path as on the host, so nested Compose bind mounts resolve
       - ${CONTAINER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - airflow-home:/opt/airflow
     ports:

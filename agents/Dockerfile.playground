@@ -1,0 +1,11 @@
+FROM docker.io/library/python:3.12-slim
+WORKDIR /app
+ARG AGENT=intake
+COPY agents/agentkit.py agents/retail.py ./
+COPY agents/${AGENT}.py ./agent.py
+COPY harness/observer.py ./observer.py
+ENV AGENT=${AGENT}
+EXPOSE 8080
+CMD ["python", "agent.py"]
+COPY agents/factory.py agents/agents.toml ./
+COPY agents/prompts/ ./prompts/

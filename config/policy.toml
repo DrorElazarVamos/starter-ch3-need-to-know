@@ -1,0 +1,34 @@
+[agents.intake]
+scopes = ["booking"]
+
+[agents.flight]
+scopes = ["booking"]
+
+[agents.hotel]
+scopes = ["booking"]
+
+[agents.summary]
+scopes = ["guest-context"]
+
+[[paths]]
+from = "user"
+to = "intake"
+
+[[paths]]
+from = "intake"
+to = "flight"
+
+[[paths]]
+from = "flight"
+to = "summary"
+
+[[paths]]
+from = "flight"
+to = "hotel"
+
+[tokens]
+user = "tok-user"
+intake = "tok-intake"
+flight = "tok-flight"
+hotel = "tok-hotel"
+summary = "tok-summary"
