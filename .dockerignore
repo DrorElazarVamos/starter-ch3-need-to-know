@@ -1,0 +1,14 @@
+**
+!agents/
+!agents/*.py
+!agents/agents.toml
+!agents/prompts/
+!agents/prompts/*.md
+!broker/
+!broker/*.py
+!gateway/
+!gateway/*.py
+!harness/
+!harness/*.py
+!payments/
+!payments/*.py

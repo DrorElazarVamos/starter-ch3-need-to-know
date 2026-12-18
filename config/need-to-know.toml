@@ -1,0 +1,6 @@
+[need_to_know]
+intake = ["identity", "payment", "prefs"]
+flight = ["identity", "payment", "prefs"]
+hotel = ["identity", "prefs"]
+summary = ["prefs"]
+payments = ["identity", "payment"]

@@ -16,3 +16,15 @@ observed/*
 host-notes/
 experiments/*
 !experiments/.gitkeep
+
+# Local credentials, IDE data and setup files
+env.example
+.vs/
+.venv/
+*.pem
+*.key
+*.p12
+*.pfx
+env.zip
+/CH3-Fix*.sh
+/ch3_review.py
