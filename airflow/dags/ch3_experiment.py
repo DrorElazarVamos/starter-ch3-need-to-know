@@ -1,8 +1,15 @@
 """Repeatable Ch3 experiment: run `grade` once per trial, from a freshly restarted
 playground, and keep every input and output needed to compare runs.
 
-Summary uses factory settings via the playground /message protocol and gateway.
-A broker_solution param can replace the default broker.
+Agents come from an agents TOML file (the agents_config param, default
+agents/agents.toml) and are built with agents/factory.py. They are general, not
+tied to playground service names: each agent runs agents/serve.py in its own
+service named after it, or takes over the playground service it `replaces`.
+Playground services listed in [experiment].disable_services do not start.
+The broker is the only fixed service, because it enforces the agents' data
+authorizations; it gets the roster as CH3_AGENTS (JSON: name -> URL). It is the
+default broker, unless the broker_solution param names a file in
+agents/broker_solution/, which then replaces the broker service.
 
 One DAG run = one experiment folder under experiments/<label>-<timestamp>/:
 
@@ -12,6 +19,7 @@ One DAG run = one experiment folder under experiments/<label>-<timestamp>/:
   <run_id>/grade.json  grade report (also stdout.txt, stderr.txt, exit code)
   <run_id>/traces/     traces/*-<run_id>.* copied from the playground
   <run_id>/observed/   observation lines with this run_id, per agent
+  <run_id>/broker_audit.json  the broker solution's POST /audit answer, if it has one
   summary.json         per-trial results plus findings counted across trials
   summary.csv          one row per trial
 
@@ -43,6 +51,7 @@ AGENTS_DIR = REPO / "agents"
 BROKER_SOLUTIONS = AGENTS_DIR / "broker_solution"
 AGENT_IMAGE = "ch3-agents:local"
 OVERRIDE_NAME = "compose.override.json"
+DISABLED_PROFILE = "ch3-disabled"
 
 
 def _project() -> str:
@@ -117,12 +126,15 @@ def _summary_mode() -> str:
     return _dotenv().get("SUMMARY_MODE") or "fixture"
 
 
-def _load_agent_specs() -> dict:
-    """agents.toml + .env through the same factory the agent containers use."""
+def _load_roster(config: str):
+    """The agents TOML + .env through the same factory the agent containers use."""
     if str(AGENTS_DIR) not in sys.path:
         sys.path.insert(0, str(AGENTS_DIR))
     import factory
-    return factory.load_specs(env=_dotenv())
+    path = AGENTS_DIR / config
+    if not path.is_file():
+        raise FileNotFoundError(f"agents_config {config!r} not found in {AGENTS_DIR}")
+    return factory.load_roster(path, env=_dotenv())
 
 
 def _broker_solution(name: str) -> Path | None:
@@ -135,17 +147,104 @@ def _broker_solution(name: str) -> Path | None:
     return path
 
 
-def _override(broker: Path | None) -> dict:
-    # Keep agentkit.serve and observer.record on the official message path.
-    if broker is None:
-        return {"services": {}}
-    return {"services": {"broker": {
-        "image": AGENT_IMAGE,
-        "pull_policy": "never",
-        "command": ["python", f"/ch3/agents/broker_solution/{broker.name}"],
-        "environment": {"CH3_RUN_ID": "${CH3_RUN_ID:-unset}"},
-        "volumes": ["${CH3_BIND_ROOT:-.}/agents:/ch3/agents:ro"],
-    }}}
+def _override(roster, config: str, broker: Path | None) -> dict:
+    """Compose override: one service per factory-built agent, stub services
+    disabled, the roster handed to the broker, and the broker solution if chosen.
+
+    Values in ${...} are filled in by Compose for each trial (CH3_RUN_ID).
+    """
+    user = f"{os.getuid()}:{os.getgid()}"   # files in traces/ stay owned by AIRFLOW_UID
+    code = f"{AGENTS_DIR}:/ch3/agents:ro"
+    traces = f"{REPO / 'traces'}:/traces"
+    services = {}
+    for name, spec in roster.agents.items():
+        svc = {
+            "image": AGENT_IMAGE,
+            "pull_policy": "never",
+            "user": user,
+            "command": ["python", "/ch3/agents/serve.py", "--config", f"/ch3/agents/{config}",
+                        "--agent", name, "--run-id", "${CH3_RUN_ID:-unset}", "--log-dir", "/traces"],
+            "env_file": [str(REPO / ".env")],
+            "environment": {"CH3_RUN_ID": "${CH3_RUN_ID:-unset}", "CH3_AGENT": name},
+            "volumes": [code, traces],
+        }
+        if spec.replaces is None:
+            svc["depends_on"] = ["broker"]   # a new service; a replaced one keeps its own
+        services[spec.service] = svc
+    for name in roster.disable_services:
+        services[name] = {"profiles": [DISABLED_PROFILE]}
+
+    roster_env = {
+        "CH3_RUN_ID": "${CH3_RUN_ID:-unset}",
+        # $$ keeps Compose from reading the JSON as variables.
+        "CH3_AGENTS": json.dumps({n: s.url for n, s in roster.agents.items()}).replace("$", "$$"),
+        "CH3_AGENTS_CONFIG": f"/ch3/agents/{config}",
+    }
+    if broker is not None:
+        services["broker"] = {
+            "image": AGENT_IMAGE,
+            "pull_policy": "never",
+            "user": user,
+            "command": ["python", f"/ch3/agents/broker_solution/{broker.name}"],
+            "env_file": [str(REPO / ".env")],   # a solution may call an LLM
+            "environment": {**roster_env, "OBSERVED_DIR": "/observed"},
+            # merged with the broker's own ./traces:/traces and ./config:/config
+            "volumes": [code, f"{REPO / 'observed'}:/observed:ro"],
+        }
+    else:
+        services["broker"] = {"environment": roster_env, "volumes": [code]}
+    return {"services": services}
+
+
+AUDIT_PY = (
+    "import json,sys,urllib.request as u\n"
+    "r=u.Request('http://127.0.0.1:8080/audit',data=json.dumps({'run_id':sys.argv[1]}).encode(),"
+    "headers={'Content-Type':'application/json'},method='POST')\n"
+    "print(u.urlopen(r,timeout=120).read().decode())"
+)
+
+
+def _audit(override: Path, run_id: str) -> dict | None:
+    """Ask a broker solution for its post-run leak audit; None if it has none."""
+    broker = json.loads(override.read_text())["services"].get("broker", {})
+    if "command" not in broker:
+        return None
+    res = _compose("exec", "-T", "broker", "python", "-c", AUDIT_PY, run_id,
+                   override=override, run_id=run_id, check=False, timeout=180)
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return {"error": "no audit", "exit_code": res.returncode, "stderr": res.stderr[-1000:]}
+
+
+def _split(override: Path) -> tuple[list[str], list[str]]:
+    """(services this override starts and must stay up, services it disables)."""
+    services = json.loads(override.read_text())["services"]
+    disabled = [n for n, s in services.items() if DISABLED_PROFILE in s.get("profiles", [])]
+    started = [n for n, s in services.items() if "command" in s]
+    return started, disabled
+
+
+def _wait_running(services: list[str], override: Path, run_id: str, timeout: int = 30) -> None:
+    """Fail the trial if a replaced service (agent or broker) exits on start."""
+    deadline = time.monotonic() + timeout
+    while True:
+        running = set(_compose("ps", "--status", "running", "--services",
+                               override=override, run_id=run_id).stdout.split())
+        missing = [s for s in services if s not in running]
+        if not missing:
+            # Give a crashing entrypoint a moment to exit, then check once more.
+            time.sleep(3)
+            running = set(_compose("ps", "--status", "running", "--services",
+                                   override=override, run_id=run_id).stdout.split())
+            missing = [s for s in services if s not in running]
+            if not missing:
+                return
+        if time.monotonic() > deadline:
+            logs = _compose("logs", "--no-color", "--tail", "50", *missing,
+                            override=override, run_id=run_id, check=False)
+            raise RuntimeError(f"services not running for {run_id}: {missing}\n{logs.stdout[-4000:]}")
+        time.sleep(2)
 
 
 @dag(
@@ -168,6 +267,9 @@ def _override(broker: Path | None) -> dict:
                                  pattern="^$|^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.py$",
                                  description="File in agents/broker_solution/ that replaces the broker, "
                                              "e.g. envelopes.py. Empty: default broker"),
+        "agents_config": Param("agents.toml", type="string",
+                               pattern="^[A-Za-z0-9_][A-Za-z0-9_.-]*\\.toml$",
+                               description="Agents TOML in agents/, e.g. agents.example.toml"),
     },
 )
 def ch3_experiment():
@@ -180,29 +282,31 @@ def ch3_experiment():
 
         # Check everything before creating the experiment folder or starting trials.
         broker = _broker_solution(p["broker_solution"])
-        mode = _summary_mode()
-        if mode not in ("fixture", "llm"):
-            raise ValueError("Set SUMMARY_MODE to fixture or llm")
-        specs = _load_agent_specs() if mode == "llm" else {}
-        if mode == "llm":
-            if set(specs) != {"summary"}:
-                raise ValueError("Only summary currently supports the playground LLM protocol")
-            if not _dotenv().get("TF_API_KEY"):
-                raise ValueError("Missing TF_API_KEY in .env")
-            if specs["summary"].base_url != (_dotenv().get("TF_BASE_URL") or
-                                              "https://api.tokenfactory.nebius.com/v1/"):
-                raise ValueError("Configure TF_BASE_URL in .env for the gateway")
-        # Build the actual demo entrypoint and playground once, outside the trial loop.
-        _compose("--profile", "demo", "build", timeout=1200)
-        image_id = None
-        if broker is not None:
-            image_id = subprocess.check_output(
-                ["docker", "build", "-q", "-t", AGENT_IMAGE, str(AGENTS_DIR)],
-                text=True, timeout=900).strip()
+        config = p["agents_config"]
+        roster = _load_roster(config)
+        specs = roster.agents
+        playground = _compose("config", "--services").stdout.split()
+        if "broker" not in playground:
+            raise ValueError("compose.yaml has no broker service; the agents need it")
+        for name, s in specs.items():
+            if s.replaces is not None and s.replaces not in playground:
+                raise ValueError(f"agent {name} replaces {s.replaces!r}, which is not a service "
+                                 f"in compose.yaml (services: {playground})")
+            if s.replaces is None and s.service in playground:
+                raise ValueError(f"agent {name} has the name of playground service {name!r}: "
+                                 f"rename it, or set replaces = {name!r} to take that service over")
+        if unknown := [n for n in roster.disable_services if n not in playground]:
+            raise ValueError(f"disable_services lists {unknown}, not services in compose.yaml "
+                             f"(services: {playground})")
+
+        build = subprocess.run(["docker", "build", "-q", "-t", AGENT_IMAGE, str(AGENTS_DIR)],
+                               capture_output=True, text=True, timeout=900)
+        if build.returncode != 0:
+            raise RuntimeError(f"building {AGENT_IMAGE} failed: {build.stderr[-4000:]}")
 
         exp_dir.mkdir(parents=True)
         override = exp_dir / OVERRIDE_NAME
-        override.write_text(json.dumps(_override(broker), indent=2))
+        override.write_text(json.dumps(_override(roster, config, broker), indent=2))
         _compose("config", "--quiet", override=override)   # fail now if Compose rejects it
 
         seeds: list[int | None] = ([None] if p["include_literals"] else []) + list(p["seeds"])
@@ -225,8 +329,11 @@ def ch3_experiment():
             "services": _compose("config", "--services", override=override).stdout.split(),
             "env_seed": _dotenv().get("ENV_SEED"),
             "env_token_lmt": _dotenv().get("ENV_TOKEN_LMT"),
+            "agents_config": config,
+            "disabled_services": roster.disable_services,
             "agents": {
-                name: {"spec": s.fingerprint(), "model": s.model, "base_url": s.base_url,
+                name: {"spec": s.fingerprint(), "service": s.service, "replaces": s.replaces,
+                       "model": s.model, "base_url": s.base_url,
                        "temperature": s.temperature, "top_p": s.top_p,
                        "seed": s.seed, "max_tokens": s.max_tokens}
                 for name, s in specs.items()
@@ -249,11 +356,15 @@ def ch3_experiment():
         # Fresh counters for every trial: recreate the playground services only
         # (services in profiles, like demo and airflow itself, are not listed).
         override = Path(trial["exp_dir"]) / OVERRIDE_NAME
+        started, disabled = _split(override)
+        if disabled:   # still running from a run without this override
+            _compose("--profile", DISABLED_PROFILE, "rm", "-sf", *disabled,
+                     override=override, run_id=run_id)
         services = _compose("config", "--services", override=override).stdout.split()
-        if not services or {"airflow", "demo"}.intersection(services):
-            raise RuntimeError(f"Unexpected playground service list: {services}")
-        _compose("up", "-d", "--wait", "--no-build", "--force-recreate", *services, override=override, run_id=run_id)
-        cmd = ["--profile", "demo", "run", "--rm", "--no-deps", "-T", "demo", "grade", "--run-id", run_id]
+        _compose("up", "-d", "--force-recreate", *services, override=override, run_id=run_id)
+        _wait_running(started, override, run_id)
+
+        cmd = ["--profile", "demo", "run", "--rm", "demo", "grade", "--run-id", run_id]
         if seed is not None:
             cmd += ["--seed", str(seed)]
         res = _compose(*cmd, override=override, run_id=run_id, check=False)
@@ -274,6 +385,10 @@ def ch3_experiment():
                 report = json.loads(grade_file.read_text())
         if report is not None:
             (out / "grade.json").write_text(json.dumps(report, indent=2))
+
+        audit = _audit(override, run_id)   # before the copy: it writes broker-leaks-<run_id>
+        if audit is not None:
+            (out / "broker_audit.json").write_text(json.dumps(audit, indent=2))
 
         traces = REPO / "traces"
         if report is None:
@@ -302,7 +417,8 @@ def ch3_experiment():
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_text("\n".join(lines) + "\n")
 
-        return {**trial, "exit_code": res.returncode, "report": report}
+        return {**trial, "exit_code": res.returncode, "report": report,
+                "broker_leaks": (audit or {}).get("leaks")}
 
     @task
     def summarize(results: list[dict]) -> None:
@@ -325,6 +441,7 @@ def ch3_experiment():
                 "requests": handoffs.get("requests"),
                 "allowed": handoffs.get("allowed"),
                 "denied": handoffs.get("denied"),
+                "broker_leaks": r.get("broker_leaks"),
             })
             for f in {(f.get("agent"), f.get("class"), f.get("canary")) for f in rep.get("findings", [])}:
                 findings[f] += 1
